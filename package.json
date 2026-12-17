@@ -42,7 +42,6 @@
     "postcss": "^8.5.15",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "vercel": "^65.2.0",
     "vitest": "^4.1.11"
   },
   "overrides": {

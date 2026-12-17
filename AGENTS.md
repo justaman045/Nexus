@@ -4,12 +4,12 @@ Nexus is a software marketplace with a Next.js App Router frontend. Client code 
 
 ## Setup and checks
 
-- Use npm only; `package-lock.json` is the sole lockfile, so never add pnpm or yarn lockfiles. CI currently pins Node 22, but locked Firebase 13.3.0 packages declare Node `>=24.12.0`; Node 22.24 passed locally on 2026-12-17 with `EBADENGINE` warnings. Pin CI to Node `>=24.12` and ensure Vercel's selected runtime satisfies that range, or pin a Firebase release whose engines match the declared runtime before treating the runtime as supported.
+- Use npm only; `package-lock.json` is the sole lockfile, so never add pnpm or yarn lockfiles. CI pins Node 24.12.0 to satisfy the locked Firebase packages' Node `>=24.12.0` engine requirement. Keep the CI and Vercel production runtimes on Node 24.x with an installed version of at least 24.12.0.
 - Copy `.env.example` to `.env.local`; it is the application configuration template, not an exhaustive list (`scripts/restore-catalogue.mts` also uses `NEXUS_API_URL`). `FIREBASE_SERVICE_ACCOUNT` is required by Admin-SDK-backed routes and admin authentication (`getDb()` throws when unset). Run Nexus on port 3001: `npm run dev -- -p 3001` (SaaSWaitlist uses 3000).
 - `firebase-tools` is not a project dependency; install it globally for the emulator and Firestore deploy.
-- `vercel` is a devDependency (`npx vercel`); `vercel env add` does not overwrite an existing variable unless `--force` is supplied. Inspect current values first.
+- The Vercel CLI is intentionally not a project dependency: its builder/CLI tree introduced transitive advisories. Production deploys use the existing GitHub-to-Vercel integration; use the Vercel dashboard for deployment and environment inspection. If a separately installed CLI is needed, review its current advisory status and keep it outside this repository's dependency tree; `vercel env add` does not overwrite an existing variable unless `--force` is supplied.
 - Gateway readiness is code-defined: Razorpay requires `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `NEXT_PUBLIC_RAZORPAY_KEY_ID`; Stripe requires `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
-- CI currently runs this order on Node 22 (see the Firebase engine mismatch above): `npm ci` -> `npm run lint` -> `npx tsc --noEmit` -> `npm test` -> `npm run build`. Run the same order before pushing.
+- CI runs this order on Node 24.12.0: `npm ci` -> `npm run lint` -> `npx tsc --noEmit` -> `npm test` -> `npm run build`. Run the same order before pushing.
 - Focused Vitest: `npm test -- src/lib/currency.test.ts`; one case: `npm test -- src/lib/currency.test.ts -t "isFreeProduct"`.
 - `DOCUMENTATION.md` is historical and conflicts with current rules/payment code. Prefer source, config, scripts, and this file.
 
