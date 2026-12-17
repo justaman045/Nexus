@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import "lenis/dist/lenis.css";
 import "./globals.css";
 import NavbarWrapper from "@/components/NavbarWrapper";
 import FooterWrapper from "@/components/FooterWrapper";
@@ -7,6 +8,7 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import { CurrencyProvider } from "@/components/CurrencyProvider";
 import { SiteSettingsProvider } from "@/contexts/SiteSettingsContext";
 import CookieBanner from "@/components/CookieBanner";
+import SmoothScroll from "@/components/SmoothScroll";
 import { Analytics } from '@vercel/analytics/next';
 import { SITE_URL } from "@/lib/siteUrl";
 
@@ -43,6 +45,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning data-scroll-behavior="smooth">
       <body className="min-h-screen flex flex-col relative overflow-x-hidden">
+        <SmoothScroll />
         <ThemeProvider
           attribute="class"
           defaultTheme="system"

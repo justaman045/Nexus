@@ -1,111 +1,60 @@
 # Nexus — Agent Guide
 
-Next.js 16 (App Router) software marketplace: Firebase web SDK for client reads; Firestore Admin SDK for money/fulfillment writes server-side. Payments: Razorpay (INR) or Stripe Checkout, active gateway chosen at runtime from Firestore settings.
+Nexus is a software marketplace with a Next.js App Router frontend. Client code reads Firestore through the Firebase Web SDK; server-only code in `src/lib/server/` uses the Admin SDK for payments and fulfillment. The active gateway (Razorpay or Stripe) comes from `settings/payment`.
 
-## Commands
+## Setup and checks
 
-```bash
-npm install        # npm only — never pnpm (package-lock.json is the only lockfile; Vercel detects lockfiles)
-npm run dev        # Next dev server
-npm run build      # prod build (Next typechecks during build)
-npm run lint       # ESLint 9 flat config (eslint.config.mjs)
-npm test           # Vitest — runs src/**/*.test.ts (pass a path to vitest for a single file)
-npm run test:rules # Firestore emulator suite for the SHARED firestore.rules (both apps' collections)
-npx tsc --noEmit   # standalone typecheck
-```
+- Use npm only; `package-lock.json` is the sole lockfile, so never add pnpm or yarn lockfiles. CI currently pins Node 22, but locked Firebase 13.3.0 packages declare Node `>=24.12.0`; Node 22.24 passed locally on 2026-12-17 with `EBADENGINE` warnings. Pin CI to Node `>=24.12` and ensure Vercel's selected runtime satisfies that range, or pin a Firebase release whose engines match the declared runtime before treating the runtime as supported.
+- Copy `.env.example` to `.env.local`; it is the application configuration template, not an exhaustive list (`scripts/restore-catalogue.mts` also uses `NEXUS_API_URL`). `FIREBASE_SERVICE_ACCOUNT` is required by Admin-SDK-backed routes and admin authentication (`getDb()` throws when unset). Run Nexus on port 3001: `npm run dev -- -p 3001` (SaaSWaitlist uses 3000).
+- `firebase-tools` is not a project dependency; install it globally for the emulator and Firestore deploy.
+- `vercel` is a devDependency (`npx vercel`); `vercel env add` does not overwrite an existing variable unless `--force` is supplied. Inspect current values first.
+- Gateway readiness is code-defined: Razorpay requires `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `NEXT_PUBLIC_RAZORPAY_KEY_ID`; Stripe requires `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
+- CI currently runs this order on Node 22 (see the Firebase engine mismatch above): `npm ci` -> `npm run lint` -> `npx tsc --noEmit` -> `npm test` -> `npm run build`. Run the same order before pushing.
+- Focused Vitest: `npm test -- src/lib/currency.test.ts`; one case: `npm test -- src/lib/currency.test.ts -t "isFreeProduct"`.
+- `DOCUMENTATION.md` is historical and conflicts with current rules/payment code. Prefer source, config, scripts, and this file.
 
-CI (`.github/workflows/ci.yml`): `npm ci → lint → tsc → test → build` on push/PR to `main` (Node 22). Run locally in that order before pushing. `npm run test:rules` is **not** in CI — run it manually before every `firebase deploy --only firestore`.
+## Shared Firebase and SaaSWaitlist
 
-## Setup
+- Nexus and SaaSWaitlist share Firebase project `company-24267`. `firestore.rules` covers both apps, and a deploy replaces the whole file. It must retain Nexus `products`, `content`, `settings`, `contacts`, `orders`, `licenses` and SaaSWaitlist `projects`, `waitlist`, `taxonomy`, `requests`; keep `~/Development/SaaSWaitlist/firestore.rules` byte-identical before deploy.
+- `isAdmin()` is a cross-app contract: its email list is the union of both apps' admins and must match `NEXT_PUBLIC_ADMIN_EMAILS` in both repos. Do not hard-code an admin identity into sync code.
+- SaaSWaitlist's browser calls its same-origin `/api/nexus/products` proxy; that server proxy forwards the signed-in admin's bearer token to Nexus. `POST /api/products` accepts canonical and legacy aliases. The companion sends `live` only for `active` projects and maps non-numeric pricing to `price: 0`, so `isFreeProduct()` must suppress checkout.
+- `src/lib/cors.ts` protects direct browser calls; the current companion sync uses its server proxy. A missing origin is browser-blocked even though the API may return 200, looking like an empty result; extend previews via `ALLOWED_ORIGINS`.
+- `/api/products` hides drafts, `downloadUrl`, and `repoUrl`, but Firestore rules allow anonymous reads of every product document. The API projection is not a confidentiality boundary; split or tighten product data before protecting paid fields, without breaking the companion app.
+- `userProfiles` and `users` are orphaned legacy collections. The catch-all deny is intentional; do not add rules for them.
 
-Node 22 — CI runs on Node 22; use it locally for `tsc`, `build`, and `test`.
+## Rules and live operations
 
-1. Copy `.env.example` → `.env.local`. `.env.example` is the authoritative variable list; all other `.env*` files are gitignored.
-2. `FIREBASE_SERVICE_ACCOUNT` (JSON service account) is required — `getDb()` throws at request time without it.
-3. Install `firebase-tools` globally to deploy Firestore rules: `firebase deploy --only firestore` (manual; editing `firestore.rules` does nothing until deployed). `.firebaserc` pins the target project to `company-24267`.
-4. `vercel` CLI is a devDependency: `npx vercel` to deploy/add env, `npx vercel ls --prod` to list production deployments. Git push auto-deploys Production. `vercel env add` overwrites existing values.
+- `npm run test:rules` runs the local Auth+Firestore emulator suite for both apps; it is not in CI. Run it after every rules edit and before every deploy.
+- Treat `npm run verify:rules:live`, `npm run verify:writes`, `npm run verify:state`, and `npm run verify:cleanup` as live-mutating operations, not read-only checks: they create/delete probe data and adjust waitlist counters. Cleanup is best-effort, `verify:state` deletes IDs containing `probe`, and `verify:rules:live` probes behavior rather than comparing rules text.
+- `scripts/restore-catalogue.mts` mutates the live catalogue and settings; `scripts/mint-admin-token.mjs` writes a bearer token to a file. Use both only for their intended recovery/auth flows.
+- Deploy manually with `firebase deploy --only firestore`; `.firebaserc` targets `company-24267`.
+- If editing the rules harness, keep the `.cjs` entrypoint because `firebase emulators:exec` loads CommonJS. Emulator REST `PATCH` replaces documents, so resend the full document for a partial update.
 
-## Shared Firebase project — SaaSWaitlist
+## Architecture and authorization
 
-Nexus (`nexusprods.vercel.app`, Vercel project `company`) and SaaSWaitlist (`projektnotify.vercel.app`, Vercel project `saas-waitlist`) share the **same** Firebase project `company-24267`. The other app's repo lives at `~/Development/SaaSWaitlist`.
+- `src/app` is flat and page components are mostly `"use client"`; `@/*` aliases `src/*`. Never import `firebase-admin` into client code.
+- `src/lib/firebase.ts` uses placeholder env defaults so CI can build without secrets; do not add bare `process.env.X!` client reads.
+- Admin-protected API routes expect `Authorization: Bearer <Firebase ID token>`. `src/lib/server/verifyIdToken.ts` validates the token and exposes `emailVerified`; `src/lib/server/adminAuth.ts` separately applies the admin allowlist and returns 503 when it is empty. Client `isAdminEmail()` is only a legacy UI check. Do not reintroduce `firebase-admin/auth` in route handlers (recorded ESM/Turbopack failure). Preserve the one-hour JWKS cache, `kid`-miss refetch, and `AbortSignal.timeout`.
+- `orders` and `licenses` deny browser writes and non-admin direct reads. `/api/orders` is admin-only; `/api/licenses` requires a verified signed-in user and scopes to the token email; `/api/orders/lookup` is intentionally unauthenticated and email-only (rate-limited), so it can enumerate orders for a known email and is a privacy boundary.
 
-- **`firestore.rules` is shared and a deploy replaces the whole file.** It must keep BOTH apps' collections: Nexus owns `products`, `content`, `settings`, `contacts`, `orders`, `licenses`; SaaSWaitlist owns `projects`, `waitlist`, `taxonomy`, `requests`. Never deploy a Nexus-only rules file — the catch-all `match /{document=**} { allow read, write: if false; }` would silently deny the other app's collections and break its landing page, waitlist signup, dropdowns and request submission.
-- **`isAdmin()` is a cross-app contract.** The email list in `firestore.rules` must be the union of both apps' admins, and stay in sync with `NEXT_PUBLIC_ADMIN_EMAILS` in both repos. The cross-app product sync authenticates as `developerlife69@gmail.com`.
-- **Cross-origin calls:** the SaaSWaitlist admin mirrors products into Nexus. `src/lib/cors.ts` `DEFAULT_ORIGINS` lists both production origins; `ALLOWED_ORIGINS` (Vercel env) extends it for preview deployments. Without the origin in the list the browser blocks the response — the API still returns 200 server-side, so this looks like an empty result rather than an error.
-- **Mirrored products:** SaaSWaitlist `projects` are mirrored into Nexus `products` via `POST /api/products` using the companion schema (`title`/`pricing`/`websiteUrl`/`techStack`); Nexus `POST /api/products` accepts both schemas. A mirrored product is only `live` when the source project is `active`.
-- **A mirrored product with a free-text pricing is free.** The companion maps a non-numeric `pricing` ("Free", "Freemium") to `price: 0`. Nexus renders that as "Free" (`isFreeProduct()` in `src/lib/currency.ts`) and replaces the acquire button with a notice — the payment routes reject a zero amount, so a checkout for a free product can only ever fail.
-- `userProfiles` / `users` are orphaned legacy collections — neither app references them; the catch-all deny is correct, do not add rules for them.
+## Payments — non-negotiable
 
-## Firestore rules — testing and deployment
+- Never trust a client amount. Razorpay accepts `productId`; Stripe accepts `productId`, currency, and customer/display metadata, but no amount. The server loads `products/{id}`, applies server FX (`src/lib/server/currency.ts`), and ignores client amount. Only `live`, positive-price products may be purchased.
+- Verification recomputes the amount from the product's current price and current server FX. Changing either between checkout creation and verification can reject a legitimate payment; the current flow does not persist a server-issued quote.
+- `/api/razorpay` and `/api/stripe` enforce `settings/payment` server-side and return 503 for a non-active gateway. `/admin/settings` may switch only after `/api/admin/gateway-health` reports the target configured.
+- Verify/webhook routes recompute the expected amount. Razorpay verification must confirm capture, order id, and amount, and read `productId` from `order.notes.productId` (the receipt is truncated).
+- `src/lib/server/fulfill.ts` issues orders/licenses in a Firestore transaction with deterministic IDs derived from gateway + order id. Deterministic IDs prevent duplicate order/license documents and purchase increments, but the current replay path can rotate an existing license key because the initial order omits `licenseKey`; preserve the existing key and add replay/concurrency tests before treating fulfillment as idempotent. Browser code must not write financial collections.
+- Checkout processors return `"ok" | "error" | "fallback"`; `handleCheckout` retries the other gateway once on `"fallback"`. Processors must not call each other.
 
-`firestore.rules` is shared with the companion app, so a rules change can break either app. Three layers of checking:
+## Other contracts
 
-```bash
-npm run test:rules                              # emulator suite, 80 assertions over BOTH apps' collections
-node scripts/verify-deployed-rules.mjs          # proves the rules SERVING production match the file
-node scripts/production-state.mjs               # collection counts, orphaned licences, mirror links
-firebase deploy --only firestore                # deploys to company-24267 (.firebaserc pins the target)
-```
-
-- `scripts/verify-firestore-rules.mjs` runs against the local Firestore emulator (`firebase.json` → emulators on ports 8288/9299, project `demo-nexus`). It seeds an admin and a customer in the Auth emulator and asserts every read/write path of both apps. Note: `firebase emulators:exec` loads the script with `require()`, so the entry point is the `.cjs` shim.
-- The emulator's REST `PATCH` **replaces** the document (no merge) and rejects `updateMask` — partial updates have to resend the whole document. The suite treats HTTP 400 as a malformed request (a failed test), never as a denial.
-- `scripts/verify-deployed-rules.mjs` signs in as the admin through a real ID token and re-runs the key assertions against the live project. It creates and deletes its own probe documents.
-- `scripts/production-state.mjs` prints the live collection counts, the auth users, any licence whose product no longer exists, and whether each companion project is correctly linked to its mirrored product. It also deletes leftover probe documents.
-- `scripts/restore-catalogue.mts` restores the catalogue data (the deleted "Finance Control" product, the companion mirror, and the `settings/site` document). It is idempotent — safe to re-run.
-
-Always re-run `npm run test:rules` after editing `firestore.rules`, and keep `~/Development/SaaSWaitlist/firestore.rules` byte-identical to this repo's copy (a rules deploy replaces the whole file).
-
-## Architecture
-
-- All pages are `"use client"` except root `layout.tsx`, `admin/page.tsx` (server redirect to `/admin/dashboard`), and metadata routes (`sitemap.ts`, `robots.ts`). Flat app under `src/app` (no route groups); alias `@/*` → `./src/*`.
-- Server-only code lives in `src/lib/server/` — never import `firebase-admin` into `"use client"` code. `getDb()` (`src/lib/server/firebase.ts`) initializes the Admin app from `FIREBASE_SERVICE_ACCOUNT` and throws if unset.
-- `firebase-admin/auth` is unusable in route handlers (`ERR_REQUIRE_ESM` under Turbopack). Verify Firebase ID tokens with `src/lib/server/verifyIdToken.ts` (manual RS256 vs Google JWKS, 1 h key cache with refetch on `kid` miss, `AbortSignal.timeout`), then check `claims.emailVerified === true` and the email against `NEXT_PUBLIC_ADMIN_EMAILS`. Client admin routes send `Authorization: Bearer <await user.getIdToken()>` (see `admin/settings/page.tsx`).
-- `src/lib/firebase.ts` uses `?? "not-configured-..."` placeholder defaults so CI builds with no secrets — never add bare `process.env.X!` reads in client code.
-- Theme: HSL CSS vars in `src/app/globals.css` (`:root`/`.dark`) consumed by `tailwind.config.ts` — a token change touches both files.
-- `metadataBase`, `sitemap.ts`, and `robots.ts` all derive from `src/lib/siteUrl.ts` (`NEXT_PUBLIC_SITE_URL`, default `https://nexusprods.vercel.app`). `nexusprods.vercel.app` appears only in `src/lib/cors.ts` allowed origins, not in sitemap/robots. Admin layout (`src/app/admin/layout.tsx`) forces dark theme.
-
-## Payments — security conventions (must follow for any payment touchpoint)
-
-- **Never trust client-supplied price/amount.** The client only sends `productId` (+ optional currency). `/api/razorpay` and `/api/stripe` load the product server-side (`products/{productId}`) and compute the chargeable amount from `product.price` × server FX rate (`src/lib/server/currency.ts`, `usdToMinorUnits()`). Client `amount` is ignored.
-- **Gateway enforcement is server-side.** `/api/razorpay` and `/api/stripe` read `settings/payment` and 503 if the requested gateway is not the active one. Switching the gateway in `/admin/settings` is blocked unless `/api/admin/gateway-health` reports the target as configured.
-- **Server-authoritative amount verification.** `/api/razorpay/verify`, `/api/stripe/verify`, and `/api/stripe/webhook` recompute the expected amount from the product's USD price and reject (400) on mismatch.
-- **Idempotency keyed on `gateway`+`orderId`.** `fulfillVerifiedOrder()` (`src/lib/server/fulfill.ts`) uses deterministic doc IDs (`gateway_orderId`, `lic_gateway_orderId`) inside a Firestore `runTransaction`, so concurrent verify+webhook calls cannot create duplicate orders/licenses or double-increment `purchases`. License key `XXXX-XXXX-XXXX-XXXX` generated server-side.
-- **Razorpay verify must confirm capture.** After the HMAC check, fetch the payment and assert `status === "captured"`, `payment.order_id === orderId`, and captured amount matches order amount before fulfilling. Read `productId` from `order.notes.productId`, not `receipt` (truncated to 40 chars).
-- **Fulfillment is Admin SDK only.** `fulfillVerifiedOrder()` writes `orders` + `licenses` and `purchases: increment(1)`. Browsers cannot write `orders`/`licenses` (Firestore rules deny client read and write); customer lookup goes through authenticated server routes scoped by email.
-- Gateway env var lists: razorpay = `RAZORPAY_KEY_ID` + `RAZORPAY_KEY_SECRET` + `NEXT_PUBLIC_RAZORPAY_KEY_ID`; stripe = `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET`. Set all in Vercel before switching. Readiness is exposed by `/api/admin/gateway-health`.
-- GitHub sync: `GET /api/github` proxies GitHub (10-min revalidate, `?force=1`); Vercel Cron `0 2 * * *` hits `POST /api/github/sync-all` (`CRON_SECRET` **required** — fail closed with 503 if unset), re-fetching products with `repoUrl` via `mergeSyncedWithManual` (manual overrides preserved).
-
-## Caching (client-side)
-
-| Data | TTL | Notes |
-|---|---|---|
-| Products | 5 min | cleared on write in `products.ts`; `getProducts()` falls back to `MOCK_PRODUCTS`, which is **empty by design** — an unreachable API yields an empty catalogue, not a sample one |
-| Orders | 5 min | read-only |
-| Site settings / CMS | 5 min | cleared on write; deep-merged over hardcoded `defaultSiteSettings` |
-| Payment settings | 30 s | controls gateway + multi-currency |
-| FX rates | 1 h | server cache with hardcoded fallback rates offline |
-| Geo/IP | session | `sessionStorage.nx_geo` |
-| GET /api/github | 10 min | Next data cache; `?force=1` bypasses |
-
-## Gotchas
-
-- `firestore.rules` `isAdmin()` hardcodes `developerlife69@gmail.com` + `email_verified == true`; client-side `isAdminEmail()` (`src/lib/admin.ts`) reads `NEXT_PUBLIC_ADMIN_EMAILS` (empty = any signed-in user is admin, legacy). Keep both in sync — and keep the rules list the union across both apps (see *Shared Firebase project*).
-- `orders`/`licenses` are admin-read-only (`allow read: if isAdmin()`); client writes are denied (`allow write: if false`). Don't add client reads of these collections — scope lookups via server routes.
-- Keep only `package-lock.json` — a stray `pnpm-lock.yaml` makes Vercel switch package managers and break the deploy.
-- Next bundles its own postcss; `package.json` `overrides` pins it past a CVE — if Next's pin bumps, re-run `npm audit` and reconcile.
-- AI instruction files (`CLAUDE.md`, `GEMINI.md`, `skills/`, `graphify-out/`) are gitignored — don't commit them.
-
-## Security gotchas
-
-- **Server-side price authority is non-negotiable.** Any new payment route must recompute the chargeable amount from `products/{id}.price` and reject mismatches. Do not accept `amount` from the client body.
-- **`verifyIdToken` refetches JWKS on a `kid` miss** — don't cache signing keys longer than 1 h without a refetch-on-miss path; always use `AbortSignal.timeout` on the JWKS fetch. Always check `claims.emailVerified === true` on server-side admin gates.
-- **`/api/admin/gateway-health` fails closed:** empty allowlist → 503; unverified or missing email → 403. Admin routes expect `Authorization: Bearer <id token>`.
-- **`contacts` requires auth + field limits** — `allow create` is gated on `request.auth != null` with string type/size checks (name ≤200, email ≤200, subject ≤200, message ≤5000). Move contact submission to a validated server route for rate limiting.
-- **`/api/github/sync-all` requires `CRON_SECRET`** — unset = 503. Don't make state-mutating cron endpoints publicly reachable.
-
-## Checkout fallback convention
-
-`processRazorpay`/`processStripe` return `"ok" | "error" | "fallback"`; `handleCheckout` retries the other gateway once on `"fallback"`. Don't let the two processors call each other.
+- Client data helpers cache products/CMS/orders for five minutes and payment settings for 30 seconds; writes clear the relevant cache. `MOCK_PRODUCTS` is intentionally empty, so an unreachable API yields an empty catalogue.
+- `vercel.json` schedules `/api/github/sync-all` at `0 2 * * *`, but Vercel Cron Jobs send GET while the route currently exports only POST, so the schedule cannot invoke it. Export a secret-protected GET (and optionally retain POST) before relying on nightly sync. `CRON_SECRET` is mandatory and the route must fail closed. Sync preserves manual fields through `mergeSyncedWithManual`.
+- Vitest does not cover payment creation, verification, webhook fulfillment/idempotency, contact submission, order lookup, licenses, or admin authorization. Add focused tests when changing those paths.
+- `.opencode/skills/ui-ux-pro-max` is an optional local-only, untracked UI/UX skill; do not assume it exists in other clones. Theme tokens are shared between `src/app/globals.css` and `tailwind.config.ts`.
+- Root smooth scrolling uses Lenis 1.3.31 through the client component `src/components/SmoothScroll.tsx`, mounted by `src/app/layout.tsx`. It creates core Lenis directly and owns an explicit requestAnimationFrame lifecycle; cleanup must cancel the pending frame and call `lenis.destroy()`. Retain native CSS `scroll-behavior: smooth` for programmatic/anchor scrolling, preserve `respectReducedMotion: true` and the reduced-motion CSS override, and mark nested independently scrollable containers (currently the admin product modal body) with `data-lenis-prevent`.
+- Development-only origin handling in `next.config.ts` sets `allowedDevOrigins` from `127.0.0.1`, active IPv4 interface addresses, and optional comma-separated `ALLOWED_DEV_ORIGINS` entries. This permits local cross-origin dev/HMR requests (including `/_next/hmr`); it does not change production routing, CORS, authentication, or security.
+- The homepage theme-dependent inline styles use a hydration-safe `useSyncExternalStore` snapshot: server snapshot false, client snapshot true, and `dark = themeMounted ? resolvedTheme !== "light" : true`. Preserve this to avoid server/hydration markup disagreement.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

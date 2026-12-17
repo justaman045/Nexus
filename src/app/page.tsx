@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTheme } from "next-themes";
@@ -17,6 +17,9 @@ import { useCurrency } from "@/components/CurrencyProvider";
 import { useSiteSettings } from "@/contexts/SiteSettingsContext";
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number];
+const subscribeToNothing = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 const iv = (delay = 0) => ({
   initial: { opacity: 0, y: 28 },
   whileInView: { opacity: 1, y: 0 },
@@ -65,6 +68,11 @@ export default function Home() {
   const [content, setContent] = useState<HomepageContent>(defaultContent);
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const themeMounted = useSyncExternalStore(
+    subscribeToNothing,
+    getClientSnapshot,
+    getServerSnapshot,
+  );
   const { resolvedTheme } = useTheme();
   const { format: formatCurrency } = useCurrency();
 
@@ -76,7 +84,7 @@ export default function Home() {
     }).catch(() => setIsLoading(false));
   }, []);
 
-  const dark = resolvedTheme !== "light";
+  const dark = themeMounted ? resolvedTheme !== "light" : true;
 
   /* ── Theme-aware design tokens ── */
   const glass = {

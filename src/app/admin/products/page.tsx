@@ -489,7 +489,7 @@ export default function AdminProducts() {
                 </div>
 
                 {/* Modal body */}
-                <div className="flex-1 overflow-y-auto px-10 py-8 space-y-6">
+                <div data-lenis-prevent className="flex-1 overflow-y-auto px-10 py-8 space-y-6">
                   <div className="grid grid-cols-2 gap-5">
                     <div className="col-span-2">
                       <label className={labelCls}>Product Name</label>
